@@ -26,7 +26,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote
 from urllib.request import Request, urlopen
 
-VERSION = "0.4.6"
+VERSION = "0.4.7"
 
 OTLP_EVENTS = {"SessionStart", "Stop", "SubagentStop", "SessionEnd"}
 
@@ -918,6 +918,13 @@ def handle_session_start(
         return
     payload: dict | None = None
     try:
+        # Claude Code sends SessionStart again after a compact or a resume. A reset here
+        # would leave the old root span pending and move the session to a new trace.
+        source = inp.get("source", "")
+        if source and source != "startup" and read_state(state_file):
+            log_diag("info", "SessionStart for a running session, keeping state", f"source={source}")
+            return
+
         root_span_id = random_span_id()
         cwd = inp.get("cwd", "")
         model = inp.get("model", "")
@@ -938,6 +945,9 @@ def handle_session_start(
             pass
 
         state = {
+            # Claude Code with beta tracing gives each hook a per-turn TRACEPARENT.
+            # Later hooks reuse this value so every span joins the session trace.
+            "trace_id": trace_id,
             "root_span_id": root_span_id,
             "parent_span_id": parent_span_id_from_env,
             "start_time": str(ts_nano),
@@ -1026,6 +1036,7 @@ def handle_stop(
             log_diag("warn", "Stop without state file, skipping")
             return
 
+        trace_id = state.get("trace_id", trace_id)
         root_span_id = state["root_span_id"]
         last_line = state.get("last_line", 0)
         model_default = state.get("model", "")
@@ -1156,6 +1167,7 @@ def handle_session_end(
     if not state:
         log_diag("warn", "SessionEnd without state file, skipping root span")
         return
+    trace_id = state.get("trace_id", trace_id)
 
     # Eagerly send the root span from current state BEFORE any slow work
     # (lock, transcript parsing, cleanup). Claude Code aggressively kills
@@ -1286,9 +1298,10 @@ def main() -> None:
     if m:
         trace_id = m.group(1)
         parent_span_id_from_env = m.group(2)
-        log_diag(
-            "info", "Using trace context from TRACEPARENT", f"trace_id={trace_id} parent={parent_span_id_from_env}"
-        )
+        if hook_event == "SessionStart":
+            log_diag(
+                "info", "Using trace context from TRACEPARENT", f"trace_id={trace_id} parent={parent_span_id_from_env}"
+            )
 
     ts_nano = now_nano()
     transcript_path = inp.get("transcript_path", "")
