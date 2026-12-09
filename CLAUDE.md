@@ -14,7 +14,7 @@ The entire plugin is a single Python script (`scripts/log-event.py`) invoked by 
 
 **Session state:** A temp file (`$TMPDIR/claude-logfire-{session_id}.json`) persists the root span ID, start time, transcript line offset, accumulated messages, usage totals, and cost details between hook invocations. Created on `SessionStart`, deleted on `SessionEnd`.
 
-**Trace correlation:** `trace_id` is deterministically derived from `session_id` via SHA-256.
+**Trace correlation:** `trace_id` is deterministically derived from `session_id` via SHA-256. A valid `TRACEPARENT` at `SessionStart` replaces it. `SessionStart` saves the trace ID in the session state, and later hooks use the saved value. Claude Code with beta tracing gives each hook a new `TRACEPARENT` on every turn, so later hooks must not read it. Claude Code also sends `SessionStart` after a compact or a resume. If the state file exists and `source` is not `startup`, the hook keeps the state.
 
 **Span hierarchy (pydantic-ai style):**
 ```
